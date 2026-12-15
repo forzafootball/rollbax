@@ -78,7 +78,7 @@ defmodule Rollbax.ClientViaHttpsTargetProxyTest do
 
   alias Rollbax.Client
 
-  test "establishes CONNECT tunnel to proxy for HTTPS api_endpoint without hanging" do
+  test "reports a rejected HTTPS CONNECT without waiting for the tunnel timeout" do
     {:ok, listen_socket} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
     {:ok, port} = :inet.port(listen_socket)
     on_exit(fn -> :gen_tcp.close(listen_socket) end)
@@ -118,7 +118,7 @@ defmodule Rollbax.ClientViaHttpsTargetProxyTest do
         assert request =~ "CONNECT rollbar.example.test:8443 HTTP/1.1"
       end)
 
-    assert log =~ "[error] (Rollbax) connection error:"
+    assert log =~ "[error] (Rollbax) connection error: {:proxy, {:unexpected_status, 502}}"
   end
 
   defp read_http_headers(socket, acc) do

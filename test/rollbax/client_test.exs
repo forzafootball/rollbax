@@ -230,8 +230,8 @@ defmodule Rollbax.ClientTest do
       Logger.flush()
     end)
 
-    # Wait past the first 429's 1s expiry while staying inside the replacement 2s window.
-    Process.sleep(800)
+    # Wait past both the first 1s expiry and >1s past the second 429, while still inside its 2s window.
+    Process.sleep(1_200)
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
@@ -243,7 +243,7 @@ defmodule Rollbax.ClientTest do
     assert log =~ "(Rollbax) ignored report due to rate limiting"
     refute_receive {:api_request, _body}
 
-    Process.sleep(1_300)
+    Process.sleep(1_000)
 
     :ok =
       Client.emit(
@@ -255,6 +255,9 @@ defmodule Rollbax.ClientTest do
       )
 
     assert %{"data" => %{"custom" => %{"tag" => "recovered"}}} = assert_performed_request()
+    Process.sleep(50)
+    _state = :sys.get_state(Client)
+    refute_receive {:api_request, _body}
   end
 
   test "errors from the API are logged" do
@@ -372,14 +375,28 @@ defmodule Rollbax.ClientTest do
       send(pid, {:release, ref})
     end
 
-    Enum.each(1..120, fn _ ->
-      assert_performed_request()
-    end)
+    delivered_indices =
+      Enum.map(1..120, fn _ ->
+        assert_performed_request()["data"]["custom"]["idx"]
+      end)
 
+    assert Enum.sort(delivered_indices) == Enum.to_list(1..120)
     refute_receive {:api_request, _body}
   end
 
   test "reclaims dispatch slot and drains queued work after abnormal worker exit" do
+    handler_id = {:rollbax_worker_pid_test, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:finch, :request, :start],
+        &Rollbax.TestTelemetryHandler.handle_worker_pid/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
     body = %{"message" => %{"body" => "worker-crash"}}
 
     Enum.each(1..20, fn idx ->
@@ -399,6 +416,12 @@ defmodule Rollbax.ClientTest do
         {pid, ref}
       end
 
+    worker_pids =
+      for _ <- 1..20 do
+        assert_receive {:finch_worker_pid, worker_pid}
+        worker_pid
+      end
+
     :ok =
       Client.emit(
         :error,
@@ -408,8 +431,7 @@ defmodule Rollbax.ClientTest do
         %{}
       )
 
-    %{task_supervisor: task_supervisor} = :sys.get_state(Client)
-    [worker_pid | _] = Task.Supervisor.children(task_supervisor)
+    [worker_pid | _] = worker_pids
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
@@ -459,7 +481,9 @@ defmodule Rollbax.ClientTest do
 
     for invalid_auth_proxy <- [
           "ftp://secret_user:secret_pass@proxy.example.com:8080",
-          "http://secret_user:secret_pass@localhost:invalid"
+          "http://secret_user:secret_pass@localhost:invalid",
+          "http://secret_user:secret%ZZ@localhost:7004",
+          "http://secret_user:pass%@localhost:7004"
         ] do
       test "does not expose credentials in ArgumentError for #{inspect(invalid_auth_proxy)}" do
         error =
@@ -478,6 +502,8 @@ defmodule Rollbax.ClientTest do
         assert message =~ "invalid :proxy URL"
         refute message =~ "secret_user"
         refute message =~ "secret_pass"
+        refute message =~ "secret%ZZ"
+        refute message =~ "pass%"
       end
     end
   end
@@ -555,16 +581,15 @@ defmodule Rollbax.ClientModesTest do
   end
 
   test "stops Rollbax.Client when linked Rollbax.Finch exits" do
-    previous_trap_exit = Process.flag(:trap_exit, true)
-    on_exit(fn -> Process.flag(:trap_exit, previous_trap_exit) end)
+    Process.flag(:trap_exit, true)
 
     {:ok, client_pid} = start_rollbax_client("token1", "test")
-    %{finch_pid: finch_pid} = :sys.get_state(client_pid)
-    assert is_pid(finch_pid)
+    finch_supervisor = Process.whereis(Rollbax.Finch.Supervisor)
+    assert is_pid(finch_supervisor)
     assert is_pid(Process.whereis(Rollbax.Finch))
 
     client_ref = Process.monitor(client_pid)
-    :ok = Supervisor.stop(finch_pid, :shutdown)
+    :ok = Supervisor.stop(finch_supervisor, :shutdown)
 
     assert_receive {:DOWN, ^client_ref, :process, ^client_pid, :shutdown}
     assert_receive {:EXIT, ^client_pid, :shutdown}
@@ -600,5 +625,9 @@ end
 defmodule Rollbax.TestTelemetryHandler do
   def handle_event(_event, _measurements, _metadata, test_pid) do
     send(test_pid, {:finch_worker_metadata, Logger.metadata()[:rollbax]})
+  end
+
+  def handle_worker_pid(_event, _measurements, _metadata, test_pid) do
+    send(test_pid, {:finch_worker_pid, self()})
   end
 end

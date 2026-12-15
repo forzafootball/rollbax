@@ -247,10 +247,22 @@ defmodule Rollbax.Client do
   end
 
   defp decode_userinfo_part(part) do
-    URI.decode(part)
-  rescue
-    ArgumentError -> raise ArgumentError, "invalid :proxy URL"
+    if valid_percent_encoding?(part) do
+      URI.decode(part)
+    else
+      raise ArgumentError, "invalid :proxy URL"
+    end
   end
+
+  defp valid_percent_encoding?(<<?%, a, b, rest::binary>>)
+       when (a in ?0..?9 or a in ?A..?F or a in ?a..?f) and
+              (b in ?0..?9 or b in ?A..?F or b in ?a..?f) do
+    valid_percent_encoding?(rest)
+  end
+
+  defp valid_percent_encoding?(<<?%, _rest::binary>>), do: false
+  defp valid_percent_encoding?(<<_, rest::binary>>), do: valid_percent_encoding?(rest)
+  defp valid_percent_encoding?(<<>>), do: true
 
   defp dispatch_or_enqueue(state, payload) do
     cond do
