@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.12.1
+
+* Migrated `Rollbax.Logger` from an `:error_logger` event handler to an OTP `:logger` primary filter running ahead of `:logger_translator`, capturing OTP 27+ `GenServer`, `:gen_event`, `Task`, `:error_logger.error_msg`, and plain-process crashes when `handle_otp_reports: true` (`:gen_statem` remains untranslated) while preserving the synthesized `(:error, {pid, format, args})` `Rollbax.Reporter` contract.
+* Detached `Rollbax.Logger` cleanly on `Rollbax.stop/1` and attached only after the supervision tree starts without mutating `:reporters` application env.
+* Honored `rollbax: false` metadata and remote group-leader filtering, normalized distributed 3-element `Error in process` crash reports, and isolated failures from reporters executing synchronously in the logging process (logging diagnostics with `rollbax: false`) so they cannot evict the primary filter.
+
 ## v0.12.0
 
 * **BREAKING CHANGE**: Increased Elixir requirement to `~> 1.17` and Erlang/OTP requirement to 27+.
