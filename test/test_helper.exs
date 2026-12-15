@@ -84,6 +84,17 @@ defmodule RollbarAPI do
     custom = Jason.decode!(body)["data"]["custom"] || %{}
     delay_ms = Map.get(custom, "delay_ms", 30)
 
+    if custom["hold?"] do
+      ref = make_ref()
+      send(test, {:api_request_arrived, self(), ref, body})
+
+      receive do
+        {:release, ^ref} -> :ok
+      after
+        5_000 -> :ok
+      end
+    end
+
     if delay_ms > 0 do
       Process.sleep(delay_ms)
     end

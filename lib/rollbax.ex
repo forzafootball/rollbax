@@ -157,6 +157,7 @@ defmodule Rollbax do
 
   Exceptions can be reported directly:
 
+      {:current_stacktrace, stacktrace} = Process.info(self(), :current_stacktrace)
       Rollbax.report(:error, ArgumentError.exception("oops"), stacktrace)
       #=> :ok
 
@@ -183,7 +184,7 @@ defmodule Rollbax do
 
   Using custom data:
 
-      Rollbax.report(:exit, :oops, stacktrace, %{"weather" => "rainy"})
+      Rollbax.report(:exit, :oops, [], %{"weather" => "rainy"})
 
   """
   @spec report(:error | :exit | :throw, any, [any], map, map) :: :ok

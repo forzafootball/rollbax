@@ -200,20 +200,20 @@ defmodule Rollbax.Client do
       proxy when is_binary(proxy) ->
         build_proxy_conn_opts(proxy, config[:api_endpoint], base_opts)
 
-      other ->
-        raise ArgumentError, "invalid :proxy URL: #{inspect(other)}"
+      _other ->
+        raise ArgumentError, "invalid :proxy URL"
     end
   end
 
   defp build_proxy_conn_opts(proxy, api_endpoint, base_opts) do
-    case URI.parse(proxy) do
-      %URI{scheme: scheme, host: host, port: port, userinfo: userinfo}
+    case URI.new(proxy) do
+      {:ok, %URI{scheme: scheme, host: host, port: port, userinfo: userinfo}}
       when scheme in ["http", "https"] and is_binary(host) and host != "" and
              is_integer(port) and port > 0 and port <= 65_535 ->
         proxy_scheme = if scheme == "https", do: :https, else: :http
 
-        # Mint.UnsafeProxy (< 1.12) connects to HTTP targets in active mode unless :mode is set in
-        # proxy_opts, whereas Mint.TunnelProxy requires active mode during CONNECT for HTTPS targets.
+        # Mint's forward HTTP proxy needs passive mode in proxy_opts for Finch's
+        # Mint.HTTP.recv/3, while CONNECT tunneling for HTTPS targets needs active mode.
         proxy_opts =
           if target_http?(api_endpoint) do
             [mode: :passive, transport_opts: [timeout: @connect_timeout]]
@@ -226,17 +226,11 @@ defmodule Rollbax.Client do
           proxy_auth_headers(userinfo)
 
       _other ->
-        raise ArgumentError, "invalid :proxy URL: #{inspect(proxy)}"
+        raise ArgumentError, "invalid :proxy URL"
     end
   end
 
-  defp target_http?(url) when is_binary(url) do
-    case URI.parse(url).scheme do
-      scheme when is_binary(scheme) -> String.downcase(scheme) == "http"
-      _other -> false
-    end
-  end
-
+  defp target_http?(url) when is_binary(url), do: URI.parse(url).scheme == "http"
   defp target_http?(_url), do: false
 
   defp proxy_auth_headers(nil), do: []
@@ -245,11 +239,17 @@ defmodule Rollbax.Client do
   defp proxy_auth_headers(userinfo) do
     credentials =
       case String.split(userinfo, ":", parts: 2) do
-        [user, pass] -> "#{URI.decode(user)}:#{URI.decode(pass)}"
-        [user] -> "#{URI.decode(user)}:"
+        [user, pass] -> "#{decode_userinfo_part(user)}:#{decode_userinfo_part(pass)}"
+        [user] -> "#{decode_userinfo_part(user)}:"
       end
 
     [proxy_headers: [{"proxy-authorization", "Basic " <> Base.encode64(credentials)}]]
+  end
+
+  defp decode_userinfo_part(part) do
+    URI.decode(part)
+  rescue
+    ArgumentError -> raise ArgumentError, "invalid :proxy URL"
   end
 
   defp dispatch_or_enqueue(state, payload) do
@@ -287,9 +287,7 @@ defmodule Rollbax.Client do
     if MapSet.size(state.in_flight) < @max_concurrency do
       case :queue.out(state.queue) do
         {{:value, payload}, queue} ->
-          state
-          |> Map.put(:queue, queue)
-          |> Map.put(:queue_size, state.queue_size - 1)
+          %{state | queue: queue, queue_size: state.queue_size - 1}
           |> dispatch(payload)
 
         {:empty, _queue} ->
