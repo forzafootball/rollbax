@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.0
+
+* **BREAKING CHANGE**: Increased Elixir requirement to `~> 1.17` and Erlang/OTP requirement to 27+.
+* Replaced `hackney` with `finch` (`~> 0.19`) as the HTTP client, using bounded async concurrency and request queuing.
+* Validated `:proxy` configuration URLs on startup and added Basic authentication support from proxy URL `userinfo`.
+* Updated unexpected API status log messages to omit HTTP reason phrases (`unexpected API status: <status>`).
+
 ## v0.11.0
 
 * Added handling of rate limiting from the Rollbar API.

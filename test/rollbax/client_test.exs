@@ -49,6 +49,28 @@ defmodule Rollbax.ClientTest do
 
       assert assert_performed_request()["data"]["server"] == %{"host" => "example.net"}
     end
+
+    test "sends the expected gen_cast tuple to the registered client process" do
+      pid = Process.whereis(Client)
+      :erlang.trace(pid, true, [:receive])
+
+      timestamp = System.system_time(:second)
+      body = %{"message" => %{"body" => "traced"}}
+      custom = %{foo: "bar"}
+      occurrence_data = %{"uuid" => "abc"}
+
+      try do
+        :ok = Client.emit(:error, timestamp, body, custom, occurrence_data)
+
+        assert_receive {:trace, ^pid, :receive,
+                        {:"$gen_cast",
+                         {:emit, {"error", ^timestamp, ^body, ^custom, ^occurrence_data}}}}
+      after
+        :erlang.trace(pid, false, [:receive])
+      end
+
+      assert_performed_request()
+    end
   end
 
   test "mass sending" do
@@ -85,7 +107,7 @@ defmodule Rollbax.ClientTest do
           Client.emit(:error, System.system_time(:second), body, %{rate_limit_seconds: "1"}, %{})
       end)
 
-    assert log =~ "unexpected API status: 429/Too Many Requests"
+    assert log =~ "unexpected API status: 429"
 
     assert_performed_request()
 
@@ -117,6 +139,24 @@ defmodule Rollbax.ClientTest do
     assert log =~ ~s{[error] (Rollbax) API returned an error: "that was a bad request"}
   end
 
+  test "malformed JSON response from the API is logged" do
+    log =
+      capture_log(fn ->
+        :ok =
+          Client.emit(
+            :error,
+            System.system_time(:second),
+            %{},
+            %{return_malformed_json?: true},
+            %{}
+          )
+
+        assert_performed_request()
+      end)
+
+    assert log =~ ~s{[error] (Rollbax) API returned malformed JSON: "not valid json"}
+  end
+
   test "invalid item failure" do
     log =
       capture_log(fn ->
@@ -134,5 +174,161 @@ defmodule Rollbax.ClientTest do
            Custom data: %{}
            Occurrence data: %{}
            """
+  end
+
+  test "GenServer stays responsive during slow API responses" do
+    slow_body = %{"message" => %{"body" => "slow"}}
+    fast_body = %{"message" => %{"body" => "fast"}}
+
+    :ok = Client.emit(:error, System.system_time(:second), slow_body, %{delay_ms: 400}, %{})
+
+    started_at = System.monotonic_time(:millisecond)
+    _state = :sys.get_state(Client)
+    elapsed_ms = System.monotonic_time(:millisecond) - started_at
+    assert elapsed_ms < 200
+
+    :ok = Client.emit(:error, System.system_time(:second), fast_body, %{delay_ms: 0}, %{})
+
+    assert %{"data" => %{"body" => ^fast_body}} = assert_performed_request()
+    assert %{"data" => %{"body" => ^slow_body}} = assert_performed_request()
+  end
+
+  test "drops reports with a warning when the outbound queue is full" do
+    body = %{"message" => %{"body" => "burst"}}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        Enum.each(1..20, fn _ ->
+          :ok = Client.emit(:error, System.system_time(:second), body, %{delay_ms: 250}, %{})
+        end)
+
+        Enum.each(1..101, fn _ ->
+          :ok = Client.emit(:error, System.system_time(:second), body, %{delay_ms: 0}, %{})
+        end)
+
+        _state = :sys.get_state(Client)
+        Logger.flush()
+      end)
+
+    assert log =~ "[warning] (Rollbax) dropped report because the outbound queue is full"
+
+    Enum.each(1..120, fn _ ->
+      assert_performed_request()
+    end)
+
+    refute_receive {:api_request, _body}
+  end
+
+  describe "invalid :proxy configuration" do
+    for invalid_proxy <- ["not-a-url", "ftp://localhost:7004", "http://", :invalid] do
+      test "raises ArgumentError for #{inspect(invalid_proxy)}" do
+        assert_raise ArgumentError, ~r/invalid :proxy URL/, fn ->
+          Client.start_link(
+            api_endpoint: "http://localhost:4004",
+            access_token: "token1",
+            environment: "test",
+            enabled: true,
+            custom: %{},
+            proxy: unquote(invalid_proxy)
+          )
+        end
+      end
+    end
+  end
+end
+
+defmodule Rollbax.ClientModesTest do
+  use ExUnit.RollbaxCase
+
+  alias Rollbax.Client
+
+  setup do
+    {:ok, _} = RollbarAPI.start(self())
+    on_exit(&RollbarAPI.stop/0)
+  end
+
+  test "enabled: :log logs reports with rollbax: false metadata without starting Rollbax.Finch" do
+    {:ok, pid} =
+      Client.start_link(
+        api_endpoint: "http://localhost:4004",
+        access_token: nil,
+        environment: "test",
+        enabled: :log,
+        custom: %{}
+      )
+
+    on_exit(fn -> ensure_rollbax_client_down(pid) end)
+
+    assert Process.whereis(Rollbax.Finch) == nil
+
+    handler_id = :rollbax_test_metadata_handler
+    test_pid = self()
+    :ok = :logger.add_handler(handler_id, Rollbax.TestLoggerHandler, %{config: test_pid})
+    on_exit(fn -> :logger.remove_handler(handler_id) end)
+
+    body = %{"message" => %{"body" => "logged only"}}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = Client.emit(:error, System.system_time(:second), body, %{}, %{})
+        _state = :sys.get_state(Client)
+        Logger.flush()
+      end)
+
+    assert_receive {:logger_event, %{meta: %{rollbax: false}}}
+    assert log =~ "(Rollbax) registered report."
+    assert log =~ "logged only"
+    refute_receive {:api_request, _body}
+  end
+
+  test "enabled: false ignores reports without starting Rollbax.Finch" do
+    {:ok, pid} =
+      Client.start_link(
+        api_endpoint: "http://localhost:4004",
+        access_token: nil,
+        environment: "test",
+        enabled: false,
+        custom: %{}
+      )
+
+    on_exit(fn -> ensure_rollbax_client_down(pid) end)
+
+    assert Process.whereis(Rollbax.Finch) == nil
+
+    body = %{"message" => %{"body" => "ignored"}}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = Client.emit(:error, System.system_time(:second), body, %{}, %{})
+        _state = :sys.get_state(Client)
+        Logger.flush()
+      end)
+
+    assert log == ""
+    refute_receive {:api_request, _body}
+  end
+
+  test "emit/5 logs warning when client is not started" do
+    assert Process.whereis(Client) == nil
+
+    handler_id = :rollbax_test_unstarted_handler
+    test_pid = self()
+    :ok = :logger.add_handler(handler_id, Rollbax.TestLoggerHandler, %{config: test_pid})
+    on_exit(fn -> :logger.remove_handler(handler_id) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        Client.emit(:error, System.system_time(:second), %{}, %{}, %{})
+        Logger.flush()
+      end)
+
+    assert_receive {:logger_event, %{meta: %{rollbax: false}}}
+    assert log =~ "the :rollbax application has not been started"
+  end
+end
+
+defmodule Rollbax.TestLoggerHandler do
+  def log(event, %{config: test_pid}) do
+    send(test_pid, {:logger_event, event})
   end
 end

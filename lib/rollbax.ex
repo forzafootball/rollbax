@@ -39,9 +39,9 @@ defmodule Rollbax do
 
     * `:reporters` - see `Rollbax.Logger`.
 
-    * `:proxy` - (binary) a proxy that can be used to connect to the Rollbar host. For more
-      information about the format of the proxy, check the proxy URL description in the
-      [hackney documentation](https://github.com/benoitc/hackney#proxy-a-connection).
+    * `:proxy` - (binary) an `http://` or `https://` proxy URL used to connect to the Rollbar
+      host, with optional `user:password@` credentials for Basic proxy authentication
+      (for example, `"http://user:pass@proxy.example.com:8080"`).
 
   ## Runtime configuration
 
@@ -157,7 +157,7 @@ defmodule Rollbax do
 
   Exceptions can be reported directly:
 
-      Rollbax.report(:error, ArgumentError.exception("oops"), System.stacktrace())
+      Rollbax.report(:error, ArgumentError.exception("oops"), stacktrace)
       #=> :ok
 
   Often, you'll want to report something you either rescued or caught. For
@@ -167,7 +167,7 @@ defmodule Rollbax do
         raise ArgumentError, "oops"
       rescue
         exception ->
-          Rollbax.report(:error, exception, System.stacktrace())
+          Rollbax.report(:error, exception, __STACKTRACE__)
           # You can also reraise the exception here with reraise/2
       end
 
@@ -178,12 +178,12 @@ defmodule Rollbax do
         # or exit(:oops)
       catch
         kind, value ->
-          Rollbax.report(kind, value, System.stacktrace())
+          Rollbax.report(kind, value, __STACKTRACE__)
       end
 
   Using custom data:
 
-      Rollbax.report(:exit, :oops, System.stacktrace(), %{"weather" => "rainy"})
+      Rollbax.report(:exit, :oops, stacktrace, %{"weather" => "rainy"})
 
   """
   @spec report(:error | :exit | :throw, any, [any], map, map) :: :ok

@@ -15,7 +15,7 @@ defmodule Rollbax.Reporter.Standard do
   end
 
   # Errors in a GenServer.
-  defp handle_error_format('** Generic server ' ++ _, [name, last_message, state, reason]) do
+  defp handle_error_format(~c"** Generic server " ++ _, [name, last_message, state, reason]) do
     {class, message, stacktrace} = format_as_exception(reason, "GenServer terminating")
 
     %Rollbax.Exception{
@@ -31,7 +31,7 @@ defmodule Rollbax.Reporter.Standard do
   end
 
   # Errors in a GenEvent handler.
-  defp handle_error_format('** gen_event handler ' ++ _, [
+  defp handle_error_format(~c"** gen_event handler " ++ _, [
          name,
          manager,
          last_message,
@@ -54,7 +54,7 @@ defmodule Rollbax.Reporter.Standard do
   end
 
   # Errors in a task.
-  defp handle_error_format('** Task ' ++ _, [name, starter, function, arguments, reason]) do
+  defp handle_error_format(~c"** Task " ++ _, [name, starter, function, arguments, reason]) do
     {class, message, stacktrace} = format_as_exception(reason, "Task terminating")
 
     %Rollbax.Exception{
@@ -70,8 +70,8 @@ defmodule Rollbax.Reporter.Standard do
     }
   end
 
-  defp handle_error_format('** State machine ' ++ _ = message, data) do
-    if charlist_contains?(message, 'Callback mode') do
+  defp handle_error_format(~c"** State machine " ++ _ = message, data) do
+    if charlist_contains?(message, ~c"Callback mode") do
       :next
     else
       handle_gen_fsm_error(data)
@@ -79,7 +79,7 @@ defmodule Rollbax.Reporter.Standard do
   end
 
   # Errors in a regular process.
-  defp handle_error_format('Error in process ' ++ _, [pid, {reason, stacktrace}]) do
+  defp handle_error_format(~c"Error in process " ++ _, [pid, {reason, stacktrace}]) do
     exception = Exception.normalize(:error, reason)
 
     %Rollbax.Exception{
@@ -154,6 +154,6 @@ defmodule Rollbax.Reporter.Standard do
   end
 
   defp charlist_contains?(charlist, part) do
-    :string.str(charlist, part) != 0
+    :string.find(charlist, part) != :nomatch
   end
 end

@@ -1,9 +1,8 @@
 # Rollbax
 
-[![Build Status](https://travis-ci.org/ForzaElixir/rollbax.svg?branch=master "Build Status")](https://travis-ci.org/ForzaElixir/rollbax)
 [![Hex Version](https://img.shields.io/hexpm/v/rollbax.svg "Hex Version")](https://hex.pm/packages/rollbax)
 
-Elixir client for [Rollbar](https://rollbar.com).
+Elixir client for [Rollbar](https://rollbar.com). Requires Elixir 1.17+ and Erlang/OTP 27+.
 
 ## Installation
 
@@ -11,11 +10,11 @@ Add Rollbax as a dependency to your `mix.exs` file:
 
 ```elixir
 defp deps() do
-  [{:rollbax, ">= 0.0.0"}]
+  [{:rollbax, "~> 0.12"}]
 end
 ```
 
-Then run `mix deps.get` in your shell to fetch the dependencies. Add `:rollbax` to your list of `:applications` if you're not using `:extra_applications`.
+Then run `mix deps.get` in your shell to fetch the dependencies.
 
 ## Usage
 
@@ -34,7 +33,7 @@ try do
   DoesNotExist.for_sure()
 rescue
   exception ->
-    Rollbax.report(:error, exception, System.stacktrace())
+    Rollbax.report(:error, exception, __STACKTRACE__)
 end
 ```
 
@@ -65,7 +64,7 @@ config :rollbax, enabled: :log
 
 ### Using a proxy to reach the Rollbar server
 
-For environments which require a proxy to connect to hosts outside of the network, the `:proxy` config entry can be added with a proxy URL as it's defined in the [hackney documentation](https://github.com/benoitc/hackney#proxy-a-connection).
+For environments which require a proxy to connect to hosts outside of the network, the `:proxy` config entry can be set to an `http://` or `https://` proxy URL (optionally including `user:password@` credentials for Basic authentication):
 
 ```elixir
 config :rollbax, proxy: "https://my-secure-proxy:5001"
@@ -73,7 +72,7 @@ config :rollbax, proxy: "https://my-secure-proxy:5001"
 
 ## Contributing
 
-To run tests, run `$ mix test --no-start`. The `--no-start` bit is important so that tests don't fail (because of the `:rollbax` application being started without an `:access_token` specifically).
+To run tests, run `$ mix test` (which is aliased to `mix test --no-start` so the `:rollbax` application is not started without an `:access_token`).
 
 When making changes to the code, adhere to this [Elixir style guide](https://github.com/lexmag/elixir-style-guide).
 
