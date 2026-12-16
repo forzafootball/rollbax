@@ -61,10 +61,11 @@ defmodule Rollbax do
         end
       end
 
-  ## Logger backend
+  ## Crash reports
 
-  Rollbax provides a module that reports logged crashes and exits to Rollbar. For more
-  information, look at the documentation for `Rollbax.Logger`.
+  Rollbax provides a module that attaches an OTP `:logger` primary filter to report logged
+  crashes and exits to Rollbar. For more information, look at the documentation for
+  `Rollbax.Logger`.
   """
 
   use Application
@@ -83,17 +84,26 @@ defmodule Rollbax do
       raise ArgumentError, ":access_token is required when :enabled is true"
     end
 
-    if config[:enable_crash_reports] do
-      # We do this because the handler will read `:reporters` out of the app's environment.
-      Application.put_env(:rollbax, :reporters, config[:reporters])
-      :error_logger.add_report_handler(Rollbax.Logger)
-    end
-
     children = [
       {Rollbax.Client, config}
     ]
 
-    Supervisor.start_link(children, strategy: :one_for_one)
+    case Supervisor.start_link(children, strategy: :one_for_one) do
+      {:ok, pid} ->
+        if config[:enable_crash_reports] do
+          :ok = Rollbax.Logger.attach(config[:reporters])
+        end
+
+        {:ok, pid}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @doc false
+  def stop(_state) do
+    Rollbax.Logger.detach()
   end
 
   defp init_config() do

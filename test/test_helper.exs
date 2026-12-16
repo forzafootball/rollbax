@@ -49,6 +49,15 @@ defmodule ExUnit.RollbaxCase do
     assert_receive {:api_request, body}
     Jason.decode!(body)
   end
+
+  def primary_filter_count() do
+    Enum.count(:logger.get_primary_config().filters, fn {id, _filter} -> id == Rollbax.Logger end)
+  end
+
+  def purge_module(module) do
+    :code.delete(module)
+    :code.purge(module)
+  end
 end
 
 defmodule RollbarAPI do

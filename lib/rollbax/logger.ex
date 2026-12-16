@@ -3,8 +3,9 @@ defmodule Rollbax.Logger do
   A module that can be used to report crashes and exits to Rollbar.
 
   In Elixir and Erlang, crashes from GenServers and other processes are reported through
-  `:error_logger`. When installed, this module installs an `:error_logger` handler that can be
-  used to report such crashes to Rollbar automatically.
+  `:logger`. When enabled, this module attaches an OTP `:logger` primary filter ahead of
+  `:logger_translator` so structured OTP crash reports are captured before Elixir translates them
+  into strings.
 
   In order to use this functionality, you must configure the `:rollbax` application to report
   crashes with:
@@ -16,9 +17,11 @@ defmodule Rollbax.Logger do
   `config :logger, backends: [:console, Rollbax.Logger]` this config should be removed.
 
   `Rollbax.Logger` implements a mechanism of reporting based on *reporters*, which are modules
-  that implement the `Rollbax.Reporter` behaviour. Every message received by `Rollbax.Logger` is
-  run through a list of reporters and the behaviour is determined by the return value of each
-  reporter's `c:Rollbax.Reporter.handle_event/2` callback:
+  that implement the `Rollbax.Reporter` behaviour. Supported `:error` events (`GenServer`,
+  `:gen_event`, `Task`, `:error_logger.error_msg`, and plain processes; `:gen_statem` is not
+  translated) without a remote group leader or `rollbax: false` metadata are synthesized into
+  `(:error, {pid, format, args})` tuples and run through the list of reporters; each reporter's
+  `c:Rollbax.Reporter.handle_event/2` callback determines what happens next:
 
     * when the callback returns a `Rollbax.Exception` struct, the exception is reported to Rollbar
       and no other reporters are called
@@ -28,6 +31,11 @@ defmodule Rollbax.Logger do
 
     * when the callback returns `:ignore`, the reported message is ignored and no more reporters
       are tried.
+
+  Reporters execute synchronously in the logging process, so custom reporters should be fast and
+  avoid emitting unsuppressed Erlang-format `:logger.error/2` events (tag diagnostic logs with
+  `rollbax: false`). Any exception, throw, or exit raised by a reporter is caught and logged with
+  `rollbax: false` metadata so the primary filter is never evicted.
 
   The list of reporters can be configured in the `:reporters` key in the `:rollbax` application
   configuration. By default this list only contains `Rollbax.Reporter.Standard` (see its
@@ -39,56 +47,148 @@ defmodule Rollbax.Logger do
 
   The following reporting-related options can be used to configure the `:rollbax` application:
 
-    * `:enable_crash_reports` (boolean) - when `true`, `Rollbax.Logger` is registered as an
-      `:error_logger` handler and the whole reporting flow described above is executed.
+    * `:enable_crash_reports` (boolean) - when `true`, `Rollbax.Logger` is attached as an
+      OTP `:logger` primary filter and the whole reporting flow described above is executed.
 
     * `:reporters` (list) - a list of modules implementing the `Rollbax.Reporter` behaviour.
       Defaults to `[Rollbax.Reporter.Standard]`.
 
   """
 
-  @behaviour :gen_event
+  require Logger
 
-  defstruct [:reporters]
+  @default_reporters [Rollbax.Reporter.Standard]
 
   @doc false
-  def init(_args) do
-    reporters = Application.get_env(:rollbax, :reporters, [Rollbax.Reporter.Standard])
-    {:ok, %__MODULE__{reporters: reporters}}
+  def attach(nil) do
+    attach(@default_reporters)
+  end
+
+  def attach(reporters) when is_list(reporters) do
+    :ok = detach()
+    # `:logger.add_primary_filter/2` prepends ahead of `:logger_translator` so structured OTP
+    # crash reports reach `filter/2` before Elixir translates them into strings.
+    :ok = :logger.add_primary_filter(__MODULE__, {&__MODULE__.filter/2, %{reporters: reporters}})
   end
 
   @doc false
-  def handle_event(event, state)
-
-  # If the event is on a different node than the current node, we ignore it.
-  def handle_event({_level, gl, _event}, state)
-      when node(gl) != node() do
-    {:ok, state}
-  end
-
-  def handle_event({level, _gl, event}, %__MODULE__{reporters: reporters} = state) do
-    :ok = run_reporters(reporters, level, event)
-    {:ok, state}
+  def detach() do
+    case :logger.remove_primary_filter(__MODULE__) do
+      :ok -> :ok
+      {:error, {:not_found, _}} -> :ok
+    end
   end
 
   @doc false
-  def handle_call(request, _state) do
-    exit({:bad_call, request})
+  def filter(%{meta: %{rollbax: false}}, _config) do
+    :ignore
   end
 
-  @doc false
-  def handle_info(_message, state) do
-    {:ok, state}
+  def filter(%{meta: %{gl: gl}}, _config) when is_pid(gl) and node(gl) != node() do
+    :ignore
   end
 
-  @doc false
-  def terminate(_reason, _state) do
-    :ok
+  def filter(%{level: :error, msg: msg, meta: meta}, %{reporters: reporters}) do
+    case translate_error(msg) do
+      {format, data} ->
+        pid = Map.get(meta, :pid)
+        safe_run_reporters(reporters, :error, {pid, format, data})
+
+      :ignore ->
+        :ok
+    end
+
+    :ignore
   end
 
-  @doc false
-  def code_change(_old_vsn, state, _extra) do
-    {:ok, state}
+  def filter(_event, _config) do
+    :ignore
+  end
+
+  # Synthesizes legacy `:error_logger` format prefixes and argument lists expected by
+  # `Rollbax.Reporter.Standard` and external custom reporters.
+  defp translate_error(
+         {:report,
+          %{
+            label: {:gen_server, :terminate},
+            name: name,
+            last_message: last_message,
+            state: state,
+            reason: reason
+          }}
+       ) do
+    {~c"** Generic server ", [name, last_message, state, reason]}
+  end
+
+  defp translate_error(
+         {:report,
+          %{
+            label: {:gen_event, :terminate},
+            handler: handler,
+            name: manager,
+            last_message: last_message,
+            state: state,
+            reason: reason
+          }}
+       ) do
+    unwrapped_reason =
+      case reason do
+        {:EXIT, inner} -> inner
+        other -> other
+      end
+
+    {~c"** gen_event handler ", [handler, manager, last_message, state, unwrapped_reason]}
+  end
+
+  defp translate_error(
+         {:report,
+          %{
+            label: {Task.Supervisor, :terminating},
+            report: %{
+              name: name,
+              starter: starter,
+              function: function,
+              args: args,
+              reason: reason
+            }
+          }}
+       ) do
+    {~c"** Task ", [name, starter, function, args, reason]}
+  end
+
+  defp translate_error(
+         {:report, %{label: {:error_logger, :error_msg}, format: format, args: args}}
+       )
+       when is_list(format) and is_list(args) do
+    {format, args}
+  end
+
+  defp translate_error({~c"Error in process " ++ _ = format, [crash_pid, _node, reason]}) do
+    {format, [crash_pid, reason]}
+  end
+
+  defp translate_error({format, data}) when is_list(format) and is_list(data) do
+    {format, data}
+  end
+
+  defp translate_error(_msg) do
+    :ignore
+  end
+
+  defp safe_run_reporters(reporters, level, event) do
+    run_reporters(reporters, level, event)
+  rescue
+    exception ->
+      Logger.error(
+        "(Rollbax) reporter failed: #{Exception.format(:error, exception, __STACKTRACE__)}",
+        rollbax: false
+      )
+  catch
+    kind, reason ->
+      Logger.error(
+        "(Rollbax) reporter failed: #{Exception.format(kind, reason, __STACKTRACE__)}",
+        rollbax: false
+      )
   end
 
   defp run_reporters([reporter | rest], level, event) do
@@ -104,9 +204,6 @@ defmodule Rollbax.Logger do
     end
   end
 
-  # If no reporter ignored or reported this event, then we're gonna report this
-  # as a Rollbar "message" with the same logic that Logger uses to translate
-  # messages (so that it will have Elixir syntax when reported).
   defp run_reporters([], _level, _event) do
     :ok
   end
