@@ -10,7 +10,7 @@ Add Rollbax as a dependency to your `mix.exs` file:
 
 ```elixir
 defp deps() do
-  [{:rollbax, "~> 0.12"}]
+  [{:rollbax, "~> 0.13"}]
 end
 ```
 
