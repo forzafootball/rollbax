@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.13.0
 
 * **BREAKING CHANGE**: `Rollbax.Reporter.Standard` no longer reports the contents of a crashed process, which can hold credentials or personal data. It leaves out the state, data, last message, last event and arguments, replaces the arguments in the stacktrace by the arity, and describes names, errors and exits that can hold a term (such as a `Registry` key, a `MatchError`, a bad return value or a failed call) by type, function and shape. Only a `RuntimeError` keeps its own message. To report more, configure your own reporter; the documentation of `Rollbax.Reporter.Standard` has an example.
 * **Upgrade note**: since v0.12.1, Rollbax no longer starts the legacy `error_logger` process, which it used to do as a side effect. `vmstats` below 2.4 reads that process on every tick and crashes without it, until its supervisor gives up and the application stops. Applications that use `vmstats` need version 2.4 or later.

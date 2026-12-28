@@ -1,7 +1,7 @@
 defmodule Rollbax.Mixfile do
   use Mix.Project
 
-  @version "0.12.1"
+  @version "0.13.0"
 
   @default_api_endpoint "https://api.rollbar.com/api/1/item/"
 
